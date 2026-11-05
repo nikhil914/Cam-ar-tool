@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AR Toolbox</string>
+    <string name="camera_rationale">The toolbox needs the camera to see the world. Frames are processed on this device only and are never uploaded.</string>
+    <string name="grant_camera">Allow camera</string>
+    <string name="open_settings">Open settings</string>
+    <string name="tool_measure">Measure</string>
+    <string name="tool_measure_desc">Measure flat objects with a card, or heights by tilting.</string>
+    <string name="tool_color">Color</string>
+    <string name="tool_color_desc">Name any color, get HEX/RGB/HSV, extract palettes.</string>
+    <string name="tool_shapes">Shapes</string>
+    <string name="tool_shapes_desc">Highlight squares, rectangles, triangles and circles.</string>
+    <string name="tool_face">Faces</string>
+    <string name="tool_face_desc">Outline faces with smile and eyes-open hints.</string>
+    <string name="tool_level">Level</string>
+    <string name="tool_level_desc">Bubble level and inclinometer overlay.</string>
+    <string name="freeze">Freeze</string>
+    <string name="unfreeze">Live</string>
+    <string name="privacy_note">All processing happens on-device.</string>
+</resources>
