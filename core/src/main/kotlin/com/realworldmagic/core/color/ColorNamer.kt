@@ -35,6 +35,9 @@ class ColorNamer(palette: List<NamedColor> = NamedColors.ALL) {
     companion object {
         /** Shared namer over [NamedColors.ALL]. */
         val DEFAULT: ColorNamer by lazy { ColorNamer() }
+
+        /** Namer over the 949 XKCD survey names: more everyday vocabulary ("dusty rose", "sage"). */
+        val XKCD: ColorNamer by lazy { ColorNamer(XkcdColors.ALL) }
     }
 }
 
