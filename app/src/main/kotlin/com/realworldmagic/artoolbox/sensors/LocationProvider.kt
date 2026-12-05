@@ -28,7 +28,9 @@ suspend fun Context.coarseLocation(): Location? {
     val provider = listOf(LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER, LocationManager.GPS_PROVIDER)
         .firstOrNull { it in providers } ?: return last
     val fresh = suspendCancellableCoroutine<Location?> { cont ->
-        LocationManagerCompat.getCurrentLocation(lm, provider, null, ContextCompat.getMainExecutor(this)) { loc ->
+        LocationManagerCompat.getCurrentLocation(
+            lm, provider, null as android.os.CancellationSignal?, ContextCompat.getMainExecutor(this),
+        ) { loc: Location? ->
             if (cont.isActive) cont.resume(loc)
         }
     }
