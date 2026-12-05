@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import com.realworldmagic.artoolbox.camera.CameraPermissionGate
+import com.realworldmagic.artoolbox.history.HistoryScreen
 import com.realworldmagic.artoolbox.tools.color.ColorScreen
 import com.realworldmagic.artoolbox.tools.face.FaceScreen
 import com.realworldmagic.artoolbox.tools.level.LevelScreen
@@ -46,5 +47,6 @@ private fun ToolContent(tool: Tool, onBack: () -> Unit) {
         Tool.SHAPES -> ShapesScreen(onBack)
         Tool.FACE -> FaceScreen(onBack)
         Tool.LEVEL -> LevelScreen(onBack)
+        Tool.HISTORY -> HistoryScreen(onBack)
     }
 }

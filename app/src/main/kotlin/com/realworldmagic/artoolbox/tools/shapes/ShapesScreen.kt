@@ -57,7 +57,7 @@ fun ShapesScreen(onBack: () -> Unit) {
     val analyzer = remember(mode) {
         val detector = ShapeDetector(ShapeDetector.Config(mode = mode))
         val tracker = ShapeTracker()
-        ThrottledAnalyzer(maxFps = 15) { proxy ->
+        ThrottledAnalyzer.thermalAware(baseFps = 15) { proxy ->
             val luma = try {
                 proxy.toLumaFrame(step = 2)
             } finally {

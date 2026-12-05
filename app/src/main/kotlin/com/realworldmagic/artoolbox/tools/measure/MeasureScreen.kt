@@ -1,5 +1,7 @@
 package com.realworldmagic.artoolbox.tools.measure
 
+import android.graphics.Bitmap
+import android.graphics.Paint
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -9,7 +11,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.horizontalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -20,6 +21,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -31,20 +33,30 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.realworldmagic.artoolbox.camera.CameraView
+import com.realworldmagic.artoolbox.camera.ThrottledAnalyzer
+import com.realworldmagic.artoolbox.camera.toLumaFrame
+import com.realworldmagic.artoolbox.history.HistoryStore
 import com.realworldmagic.artoolbox.sensors.rememberGravity
+import com.realworldmagic.artoolbox.tools.ar.ArMeasureScreen
 import com.realworldmagic.artoolbox.ui.components.ToolScaffold
 import com.realworldmagic.artoolbox.ui.theme.OverlayColors
 import com.realworldmagic.core.geom.Point2
+import com.realworldmagic.core.history.MeasurementRecord
 import com.realworldmagic.core.measure.GravityMath
 import com.realworldmagic.core.measure.Length
 import com.realworldmagic.core.measure.PlanarMeasurer
@@ -53,24 +65,32 @@ import com.realworldmagic.core.measure.ReferenceShape
 import com.realworldmagic.core.measure.TiltMeasurer
 import com.realworldmagic.core.measure.UnitSystem
 import com.realworldmagic.core.measure.Vec3
+import com.realworldmagic.core.overlay.ImageToViewTransform
 import com.realworldmagic.core.sensor.LowPassFilter
+import com.realworldmagic.core.shape.GrayImage
+import com.realworldmagic.core.shape.ReferenceCardDetector
+import com.realworldmagic.core.shape.ReferenceLock
+import com.realworldmagic.core.shape.ShapeDetector
 
-private enum class MeasureMode(val label: String) { CARD("Card"), TILT("Tilt") }
+private enum class MeasureMode(val label: String) { AR("AR"), CARD("Card"), TILT("Tilt") }
 
 private val RECT_REFERENCES = listOf(
     ReferenceObject.CREDIT_CARD, ReferenceObject.A4_PAPER, ReferenceObject.US_LETTER, ReferenceObject.BUSINESS_CARD_US,
 ).filter { it.shape == ReferenceShape.RECTANGLE }
 
 private fun Offset.toPoint() = Point2(x.toDouble(), y.toDouble())
+private fun Point2.toOffset() = Offset(x.toFloat(), y.toFloat())
 
 @Composable
 fun MeasureScreen(onBack: () -> Unit) {
     var mode by remember { mutableStateOf(MeasureMode.CARD) }
     var units by remember { mutableStateOf(UnitSystem.METRIC) }
+    val chips: @Composable () -> Unit = { ModeAndUnitChips(mode, { mode = it }, units, { units = it }) }
 
     when (mode) {
-        MeasureMode.CARD -> CardMeasure(onBack, mode, { mode = it }, units, { units = it })
-        MeasureMode.TILT -> TiltMeasure(onBack, mode, { mode = it }, units, { units = it })
+        MeasureMode.AR -> ArMeasureScreen(onBack, units, onFallback = { mode = MeasureMode.CARD }, chips = chips)
+        MeasureMode.CARD -> CardMeasure(onBack, units, chips)
+        MeasureMode.TILT -> TiltMeasure(onBack, units, chips)
     }
 }
 
@@ -91,45 +111,62 @@ private fun ModeAndUnitChips(
     }
 }
 
+/** Card detection result in analysis-image coordinates. */
+private data class CardDetection(val imageWidth: Int, val imageHeight: Int, val corners: List<Point2>, val locked: Boolean)
+
 /**
- * Reference-card mode: freeze the frame, tap the 4 corners of a card lying on the same surface,
- * then tap pairs of points. Distances are perspective-correct via a homography.
+ * Reference-card mode. Live: the shape detector looks for a rectangle with the reference's aspect and
+ * locks onto it after a few steady frames. Freeze then pre-fills the corners (or the user taps them),
+ * and taps in pairs give perspective-correct distances via a homography.
  */
 @Composable
-private fun CardMeasure(
-    onBack: () -> Unit,
-    mode: MeasureMode,
-    onMode: (MeasureMode) -> Unit,
-    units: UnitSystem,
-    onUnits: (UnitSystem) -> Unit,
-) {
+private fun CardMeasure(onBack: () -> Unit, units: UnitSystem, chips: @Composable () -> Unit) {
+    val context = LocalContext.current
     var previewView by remember { mutableStateOf<PreviewView?>(null) }
+    var viewSize by remember { mutableStateOf(IntSize.Zero) }
     var frozen by remember { mutableStateOf<ImageBitmap?>(null) }
     var reference by remember { mutableStateOf(ReferenceObject.CREDIT_CARD) }
+    var detection by remember { mutableStateOf<CardDetection?>(null) }
+    var savedMessage by remember { mutableStateOf<String?>(null) }
     val corners = remember { mutableStateListOf<Offset>() }
     val points = remember { mutableStateListOf<Offset>() }
     val measurer = remember(corners.toList(), reference) {
-        if (corners.size == 4) {
-            PlanarMeasurer.forReference(PlanarMeasurer.orderCorners(corners.map { it.toPoint() }), reference)
-        } else {
-            null
-        }
+        if (corners.size == 4) PlanarMeasurer.forReference(PlanarMeasurer.orderCorners(corners.map { it.toPoint() }), reference) else null
     }
     val textMeasurer = rememberTextMeasurer()
+
+    val analyzer = remember(reference) {
+        val shapes = ShapeDetector()
+        val cards = ReferenceCardDetector(targetAspect = reference.aspectRatio)
+        val lock = ReferenceLock()
+        ThrottledAnalyzer.thermalAware(baseFps = 10) { proxy ->
+            val luma = try {
+                proxy.toLumaFrame(step = 2)
+            } finally {
+                proxy.close()
+            }
+            val img = GrayImage(luma.width, luma.height, luma.data).rotate(luma.rotationDegrees)
+            val candidate = cards.find(shapes.detect(img), img.width, img.height)
+            val locked = lock.update(candidate)
+            detection = candidate?.let { CardDetection(img.width, img.height, it.corners, locked != null) }
+        }
+    }
 
     fun reset() {
         corners.clear()
         points.clear()
     }
 
-    val status = when {
-        frozen == null -> "Lay a ${reference.displayName} flat beside the object, then Freeze"
+    fun segments(): List<Pair<Offset, Offset>> = (1 until points.size step 2).map { points[it - 1] to points[it] }
+
+    fun label(a: Offset, b: Offset) = measurer?.distance(a.toPoint(), b.toPoint())?.formatAuto(units)
+
+    val status = savedMessage ?: when {
+        frozen == null && detection?.locked == true -> "${reference.displayName} found: tap Freeze"
+        frozen == null -> "Lay a ${reference.displayName} flat beside the object"
         corners.size < 4 -> "Tap corner ${corners.size + 1} of 4 of the ${reference.displayName}"
         points.size < 2 -> "Tap two points on the same surface to measure"
-        else -> {
-            val last = points.size - points.size % 2
-            measurer?.distance(points[last - 2].toPoint(), points[last - 1].toPoint())?.formatAuto(units) ?: ""
-        }
+        else -> segments().lastOrNull()?.let { (a, b) -> label(a, b) } ?: ""
     }
 
     ToolScaffold(
@@ -138,27 +175,26 @@ private fun CardMeasure(
         status = status,
         bottom = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ModeAndUnitChips(mode, onMode, units, onUnits)
+                chips()
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     RECT_REFERENCES.forEach { ref ->
-                        FilterChip(
-                            selected = reference == ref,
-                            onClick = { reference = ref },
-                            label = { Text(ref.displayName.substringBefore(" (")) },
-                        )
+                        FilterChip(selected = reference == ref, onClick = { reference = ref }, label = { Text(ref.displayName.substringBefore(" (")) })
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (frozen == null) {
                         Button(onClick = {
                             frozen = previewView?.bitmap?.asImageBitmap()
                             reset()
+                            // Pre-fill corners from a locked detection, mapped into view (= bitmap) pixels.
+                            val d = detection
+                            if (d != null && d.locked && viewSize.width > 0) {
+                                val t = ImageToViewTransform(d.imageWidth, d.imageHeight, viewSize.width, viewSize.height)
+                                d.corners.forEach { corners.add(t.toView(it).toOffset()) }
+                            }
                         }) { Text("Freeze") }
                     } else {
-                        OutlinedButton(onClick = {
-                            frozen = null
-                            reset()
-                        }) { Text("Retake", color = Color.White) }
+                        OutlinedButton(onClick = { frozen = null; reset() }) { Text("Retake", color = Color.White) }
                         OutlinedButton(onClick = {
                             when {
                                 points.isNotEmpty() -> points.removeAt(points.lastIndex)
@@ -166,48 +202,61 @@ private fun CardMeasure(
                             }
                         }) { Text("Undo", color = Color.White) }
                         OutlinedButton(onClick = { points.clear() }) { Text("Clear", color = Color.White) }
+                        OutlinedButton(enabled = measurer != null && points.size >= 2, onClick = {
+                            val still = frozen ?: return@OutlinedButton
+                            val segs = segments()
+                            val entries = segs.mapIndexed { i, (a, b) ->
+                                val len = measurer!!.distance(a.toPoint(), b.toPoint())
+                                MeasurementRecord.Entry("Segment ${i + 1}", len.formatAuto(units), len.meters)
+                            }
+                            val snapshot = renderSnapshot(still, corners.toList(), segs, ::label)
+                            HistoryStore.get(context).add(
+                                MeasurementRecord(
+                                    HistoryStore.newId(), System.currentTimeMillis(), "card",
+                                    "Measured with ${reference.displayName.substringBefore(" (")}", entries,
+                                ),
+                                snapshot,
+                            )
+                            savedMessage = "Saved to history"
+                        }) { Text("Save", color = Color.White) }
                     }
                 }
             }
         },
     ) {
         val still = frozen
-        if (still == null) {
-            CameraView(Modifier.fillMaxSize(), onPreviewView = { previewView = it })
-        } else {
-            // previewView.bitmap is exactly view-sized, so tap coordinates are image coordinates.
-            Image(still, contentDescription = "Frozen frame", contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxSize())
-            Canvas(
-                Modifier.fillMaxSize().pointerInput(Unit) {
-                    detectTapGestures { tap -> if (corners.size < 4) corners.add(tap) else points.add(tap) }
-                },
-            ) {
-                // Reference outline.
-                if (corners.isNotEmpty()) {
-                    val ordered = if (corners.size == 4) {
-                        PlanarMeasurer.orderCorners(corners.map { it.toPoint() }).map { Offset(it.x.toFloat(), it.y.toFloat()) }
-                    } else {
-                        corners.toList()
+        Box(Modifier.fillMaxSize().onSizeChanged { viewSize = it }) {
+            if (still == null) {
+                CameraView(Modifier.fillMaxSize(), analyzer = analyzer, onPreviewView = { previewView = it })
+                DetectionOverlay(detection)
+            } else {
+                // previewView.bitmap is view-sized, so tap coordinates are bitmap coordinates.
+                Image(still, contentDescription = "Frozen frame", contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxSize())
+                Canvas(
+                    Modifier.fillMaxSize().pointerInput(Unit) {
+                        detectTapGestures { tap -> if (corners.size < 4) corners.add(tap) else points.add(tap) }
+                    },
+                ) {
+                    if (corners.isNotEmpty()) {
+                        val ordered = if (corners.size == 4) {
+                            PlanarMeasurer.orderCorners(corners.map { it.toPoint() }).map { it.toOffset() }
+                        } else {
+                            corners.toList()
+                        }
+                        val path = Path().apply {
+                            moveTo(ordered[0].x, ordered[0].y)
+                            ordered.drop(1).forEach { lineTo(it.x, it.y) }
+                            if (ordered.size == 4) close()
+                        }
+                        drawPath(path, OverlayColors.Warn, style = Stroke(4f))
+                        ordered.forEach { drawCircle(OverlayColors.Warn, 10f, it) }
                     }
-                    val path = Path().apply {
-                        moveTo(ordered[0].x, ordered[0].y)
-                        ordered.drop(1).forEach { lineTo(it.x, it.y) }
-                        if (ordered.size == 4) close()
-                    }
-                    drawPath(path, OverlayColors.Warn, style = Stroke(4f))
-                    ordered.forEach { drawCircle(OverlayColors.Warn, 10f, it) }
-                }
-                // Measured segments: points are taken in pairs.
-                points.forEachIndexed { i, p ->
-                    drawCircle(OverlayColors.Accent, 10f, p)
-                    if (i % 2 == 1) {
-                        val a = points[i - 1]
-                        drawLine(OverlayColors.Accent, a, p, strokeWidth = 5f)
-                        val label = measurer?.distance(a.toPoint(), p.toPoint())?.formatAuto(units)
-                        if (label != null) {
-                            val mid = Offset((a.x + p.x) / 2, (a.y + p.y) / 2)
+                    points.forEach { drawCircle(OverlayColors.Accent, 10f, it) }
+                    segments().forEach { (a, b) ->
+                        drawLine(OverlayColors.Accent, a, b, strokeWidth = 5f)
+                        label(a, b)?.let {
                             drawText(
-                                textMeasurer, label, topLeft = mid + Offset(8f, -36f),
+                                textMeasurer, it, topLeft = Offset((a.x + b.x) / 2 + 8f, (a.y + b.y) / 2 - 36f),
                                 style = TextStyle(color = OverlayColors.Label, fontSize = 18.sp, background = OverlayColors.Scrim),
                             )
                         }
@@ -216,6 +265,58 @@ private fun CardMeasure(
             }
         }
     }
+    LaunchedEffect(savedMessage) {
+        if (savedMessage != null) {
+            kotlinx.coroutines.delay(2000)
+            savedMessage = null
+        }
+    }
+}
+
+@Composable
+private fun DetectionOverlay(d: CardDetection?) {
+    Canvas(Modifier.fillMaxSize()) {
+        val det = d ?: return@Canvas
+        if (size.width <= 0f) return@Canvas
+        val t = ImageToViewTransform(det.imageWidth, det.imageHeight, size.width.toInt(), size.height.toInt())
+        val pts = det.corners.map { t.toView(it).toOffset() }
+        val path = Path().apply {
+            moveTo(pts[0].x, pts[0].y)
+            pts.drop(1).forEach { lineTo(it.x, it.y) }
+            close()
+        }
+        val color = if (det.locked) OverlayColors.Accent else OverlayColors.Warn
+        drawPath(path, color.copy(alpha = 0.2f))
+        drawPath(path, color, style = Stroke(if (det.locked) 6f else 3f))
+    }
+}
+
+/** Burns the reference outline, segments and labels into a copy of the frozen frame for history/sharing. */
+private fun renderSnapshot(
+    still: ImageBitmap,
+    corners: List<Offset>,
+    segments: List<Pair<Offset, Offset>>,
+    label: (Offset, Offset) -> String?,
+): Bitmap {
+    val bmp = still.asAndroidBitmap().copy(Bitmap.Config.ARGB_8888, true)
+    val canvas = android.graphics.Canvas(bmp)
+    val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 5f }
+    val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.WHITE; textSize = 42f; setShadowLayer(6f, 0f, 0f, android.graphics.Color.BLACK) }
+    if (corners.size == 4) {
+        stroke.color = OverlayColors.Warn.toArgb()
+        val o = PlanarMeasurer.orderCorners(corners.map { it.toPoint() })
+        for (i in 0 until 4) {
+            val a = o[i]
+            val b = o[(i + 1) % 4]
+            canvas.drawLine(a.x.toFloat(), a.y.toFloat(), b.x.toFloat(), b.y.toFloat(), stroke)
+        }
+    }
+    stroke.color = OverlayColors.Accent.toArgb()
+    for ((a, b) in segments) {
+        canvas.drawLine(a.x, a.y, b.x, b.y, stroke)
+        label(a, b)?.let { canvas.drawText(it, (a.x + b.x) / 2 + 10f, (a.y + b.y) / 2 - 14f, text) }
+    }
+    return bmp
 }
 
 /**
@@ -223,19 +324,15 @@ private fun CardMeasure(
  * then at its top (height). Works on every phone with an accelerometer; no ARCore needed.
  */
 @Composable
-private fun TiltMeasure(
-    onBack: () -> Unit,
-    mode: MeasureMode,
-    onMode: (MeasureMode) -> Unit,
-    units: UnitSystem,
-    onUnits: (UnitSystem) -> Unit,
-) {
+private fun TiltMeasure(onBack: () -> Unit, units: UnitSystem, chips: @Composable () -> Unit) {
+    val context = LocalContext.current
     val sample by rememberGravity()
     val filter = remember { LowPassFilter.withAlpha(0.1) }
     val gravity = remember(sample) { sample?.let { filter.filter(Vec3.of(it.values)) } }
     var cameraHeightM by remember { mutableStateOf(1.4f) }
     var base by remember { mutableStateOf<Vec3?>(null) }
     var top by remember { mutableStateOf<Vec3?>(null) }
+    var savedMessage by remember { mutableStateOf<String?>(null) }
 
     val elevationDeg = gravity?.takeIf { it.length > 0.1 }?.let { Math.toDegrees(GravityMath.backCameraElevationRad(it)) }
     val result = base?.let { runCatching { TiltMeasurer.measure(Length(cameraHeightM.toDouble()), it, top) }.getOrNull() }
@@ -247,7 +344,7 @@ private fun TiltMeasure(
 
     fun fmt(l: Length?, err: Length?) = l?.let { v -> v.formatAuto(units) + (err?.let { " ± " + it.formatAuto(units) } ?: "") }
 
-    val status = when {
+    val status = savedMessage ?: when {
         elevationDeg == null -> "Waiting for motion sensor…"
         base == null -> "Aim the cross at the object's base (where it meets the ground)" +
             (live?.let { " · ${it.distance.formatAuto(units)}" } ?: "")
@@ -261,25 +358,31 @@ private fun TiltMeasure(
         status = status,
         bottom = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ModeAndUnitChips(mode, onMode, units, onUnits)
-                Text(
-                    "Phone height above ground: ${Length(cameraHeightM.toDouble()).formatAuto(units)}",
-                    color = Color.White,
-                )
+                chips()
+                Text("Phone height above ground: ${Length(cameraHeightM.toDouble()).formatAuto(units)}", color = Color.White)
                 Slider(value = cameraHeightM, onValueChange = { cameraHeightM = it }, valueRange = 0.3f..2.2f)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Button(
-                        enabled = gravity != null && (elevationDeg ?: 0.0) < -1.0,
-                        onClick = {
-                            base = gravity
-                            top = null
-                        },
-                    ) { Text(if (base == null) "Mark base" else "Re-mark base") }
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Button(enabled = gravity != null && (elevationDeg ?: 0.0) < -1.0, onClick = { base = gravity; top = null }) {
+                        Text(if (base == null) "Mark base" else "Re-mark base")
+                    }
                     Button(enabled = base != null && gravity != null, onClick = { top = gravity }) { Text("Mark top") }
-                    OutlinedButton(onClick = {
-                        base = null
-                        top = null
-                    }) { Text("Reset", color = Color.White) }
+                    OutlinedButton(onClick = { base = null; top = null }) { Text("Reset", color = Color.White) }
+                    OutlinedButton(enabled = result != null, onClick = {
+                        val r = result ?: return@OutlinedButton
+                        val entries = listOfNotNull(
+                            MeasurementRecord.Entry("Distance", fmt(r.distance, r.distanceError)!!, r.distance.meters),
+                            r.height?.let { MeasurementRecord.Entry("Height", fmt(it, r.heightError)!!, it.meters) },
+                            MeasurementRecord.Entry("Phone height", Length(cameraHeightM.toDouble()).formatAuto(units), cameraHeightM.toDouble()),
+                        )
+                        HistoryStore.get(context).add(
+                            MeasurementRecord(HistoryStore.newId(), System.currentTimeMillis(), "tilt", "Tilt measurement", entries),
+                        )
+                        savedMessage = "Saved to history"
+                    }) { Text("Save", color = Color.White) }
                 }
                 result?.let { r ->
                     Text("Distance: ${fmt(r.distance, r.distanceError)}", color = Color.White, style = MaterialTheme.typography.titleMedium)
@@ -306,6 +409,12 @@ private fun TiltMeasure(
                     style = MaterialTheme.typography.labelLarge,
                 )
             }
+        }
+    }
+    LaunchedEffect(savedMessage) {
+        if (savedMessage != null) {
+            kotlinx.coroutines.delay(2000)
+            savedMessage = null
         }
     }
 }

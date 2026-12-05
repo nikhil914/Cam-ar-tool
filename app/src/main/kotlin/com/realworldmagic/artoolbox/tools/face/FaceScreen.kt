@@ -32,6 +32,7 @@ import com.realworldmagic.artoolbox.ui.components.LensToggle
 import com.realworldmagic.artoolbox.ui.theme.OverlayColors
 import com.realworldmagic.core.geom.Box as CoreBox
 import com.realworldmagic.core.geom.Point2
+import com.realworldmagic.core.filter.KeyedBoxSmoother
 import com.realworldmagic.core.overlay.ImageToViewTransform
 
 /** One face, already in upright analysis-image coordinates. */
@@ -67,21 +68,29 @@ fun FaceScreen(onBack: () -> Unit) {
     }
     DisposableEffect(detector) { onDispose { detector.close() } }
 
+    // One Euro smoothing per tracking id keeps boxes steady without lagging fast head turns.
+    val smoother = remember { KeyedBoxSmoother<Int>(minCutoffHz = 1.5, beta = 0.01) }
+
     val analyzer = remember(detector) {
-        ThrottledAnalyzer(maxFps = 15) { proxy ->
+        ThrottledAnalyzer.thermalAware(baseFps = 15) { proxy ->
             val media = proxy.image
             if (media == null) {
-                proxy.close(); return@ThrottledAnalyzer
+                proxy.close(); return@thermalAware
             }
             val rotation = proxy.imageInfo.rotationDegrees
             val (w, h) = ImageToViewTransform.uprightSize(proxy.width, proxy.height, rotation)
+            val timeSec = proxy.imageInfo.timestamp / 1e9
             detector.process(InputImage.fromMediaImage(media, rotation))
                 .addOnSuccessListener { faces ->
-                    frame = FaceFrame(w, h, faces.map { f ->
+                    val raw = faces.mapIndexed { i, f ->
                         val b = f.boundingBox
+                        (f.trackingId ?: -(i + 1)) to CoreBox(b.left.toDouble(), b.top.toDouble(), b.right.toDouble(), b.bottom.toDouble())
+                    }.toMap()
+                    val smoothed = smoother.smooth(raw, timeSec)
+                    frame = FaceFrame(w, h, faces.mapIndexed { i, f ->
                         FaceResult(
                             id = f.trackingId,
-                            box = CoreBox(b.left.toDouble(), b.top.toDouble(), b.right.toDouble(), b.bottom.toDouble()),
+                            box = smoothed.getValue(f.trackingId ?: -(i + 1)),
                             contour = f.getContour(FaceContour.FACE)?.points?.map { Point2(it.x.toDouble(), it.y.toDouble()) }.orEmpty(),
                             smiling = f.smilingProbability,
                             leftEyeOpen = f.leftEyeOpenProbability,

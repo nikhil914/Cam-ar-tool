@@ -53,25 +53,23 @@ upgrade path if real-world shape quality is not good enough (note: geometry func
 - Overlay coordinate transform (FILL_CENTER / FIT_CENTER, rotation, mirroring) with tests.
 - Permission UX with rationale + "open settings" path; on-device-only privacy note.
 
-### Phase 1 — MVP tools (in progress)
-- **Color**: center reticle, robust patch average, nearest name (CIEDE2000) + basic family,
-  HEX/RGB/HSV/LAB readouts, freeze, live 5-color palette (k-means in LAB), TalkBack announcements.
-- **Shapes**: pure-Kotlin Otsu/Canny → contours → RDP → classifier (triangle, square, rectangle,
-  pentagon, hexagon, circle, ellipse) with IoU tracker + type hysteresis to kill jitter.
-- **Faces**: ML Kit fast mode, tracking IDs, smile / eyes-open hints, front/back camera.
-- **Measure (no ARCore needed)**:
-  - Reference-card mode: tap the 4 corners of a credit card (85.60×53.98 mm) or A4, then tap any
-    two points on the same plane → perspective-correct distance via homography (≈0.5–2 % error).
-  - Tilt mode: enter phone height, aim at base then top → distance h/tanα and object height.
-- **Level**: bubble level + inclinometer from the gravity sensor.
+### Phase 1 — MVP tools ✅ (code complete; `:app` not yet compiled)
+Color, Shapes, Faces, Measure (card + tilt), Level.
 
-### Phase 2 — AR + polish
-- ARCore measure mode (when `ArCoreApk.checkAvailability` says supported): plane hit-tests,
-  anchors, multi-point polylines and areas, ± uncertainty display, "scan the surface" coaching.
-- Auto-detect the reference card with the shape detector (rectangle with aspect ≈1.586) — no taps.
-- Color: white-paper calibration, AE/AWB lock, color-blind filters (Machado/daltonize), XKCD 954-name list.
-- One-Euro filter for overlay smoothing; adaptive frame rate under thermal pressure.
-- Measurement history with photos (Room), export/share image with overlay burned in.
+### Phase 2 — AR + polish (in progress: code written, `:app` not yet compiled)
+- ✅ ARCore measure mode (`tools/ar/`): availability check + install prompt, plane > depth > oriented-point
+  hit priority, anchors, multi-point polylines, close-to-area, undo/redo, per-segment ± uncertainty
+  (`ArMath.pointUncertaintyM` = 0.8 cm + 1.2 % of range), coaching from `TrackingFailureReason`.
+- ✅ Card auto-detect: `ReferenceCardDetector` (aspect within 9 % of the chosen reference, opposite edges
+  within 35 %) + `ReferenceLock` (6 steady frames); Freeze pre-fills the 4 corners.
+- ✅ Color: AE/AWB lock (Camera2 interop), 949 XKCD "everyday" names, live color-blind preview
+  (simulate / daltonize assist via `ColorFilters` 4x5 matrices on the PreviewView layer).
+- ✅ One Euro filter (`core/filter`) smoothing face boxes per tracking id.
+- ✅ Thermal-aware analysis rate (`FrameRatePolicy` + `ThermalWatcher`), "phone is hot" notice.
+- ✅ History: JSON file store with PNG snapshots (overlay burned in), share sheet, CSV export
+  (FileProvider). Chose a dependency-free file store over Room; Room remains the upgrade path.
+- ⏳ Not done yet: compile + device test; ARCore plane visualisation; snapping to edges; 3D labels
+  occlusion; One Euro on shape overlays; history detail screen.
 
 ### Phase 3 — More instruments (ranked by wow ÷ effort)
 1. Protractor (angle between two taps / two detected edges)

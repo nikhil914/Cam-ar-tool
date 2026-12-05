@@ -28,7 +28,9 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.realworldmagic.artoolbox.perf.ThermalState
 import com.realworldmagic.artoolbox.ui.theme.OverlayColors
+import com.realworldmagic.core.perf.FrameRatePolicy
 
 /**
  * Full-bleed camera layout shared by every tool: content fills the screen, a translucent top
@@ -55,6 +57,9 @@ fun ToolScaffold(
             }
             Column(Modifier.weight(1f)) {
                 Text(title, color = Color.White, style = MaterialTheme.typography.titleMedium)
+                FrameRatePolicy.notice(ThermalState.statusState)?.let {
+                    Text(it, color = OverlayColors.Warn, style = MaterialTheme.typography.labelSmall)
+                }
                 if (status != null) {
                     Text(
                         status, color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.bodySmall,

@@ -5,7 +5,7 @@
     <string name="grant_camera">Allow camera</string>
     <string name="open_settings">Open settings</string>
     <string name="tool_measure">Measure</string>
-    <string name="tool_measure_desc">Measure flat objects with a card, or heights by tilting.</string>
+    <string name="tool_measure_desc">AR tape, card-referenced measuring, or height by tilting.</string>
     <string name="tool_color">Color</string>
     <string name="tool_color_desc">Name any color, get HEX/RGB/HSV, extract palettes.</string>
     <string name="tool_shapes">Shapes</string>
@@ -14,6 +14,8 @@
     <string name="tool_face_desc">Outline faces with smile and eyes-open hints.</string>
     <string name="tool_level">Level</string>
     <string name="tool_level_desc">Bubble level and inclinometer overlay.</string>
+    <string name="tool_history">History</string>
+    <string name="tool_history_desc">Saved measurements and colors. Share or export as CSV.</string>
     <string name="freeze">Freeze</string>
     <string name="unfreeze">Live</string>
     <string name="privacy_note">All processing happens on-device.</string>

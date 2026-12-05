@@ -1,9 +1,21 @@
 package com.realworldmagic.artoolbox.tools.color
 
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
+import android.hardware.camera2.CaptureRequest
+import android.view.View
+import androidx.annotation.OptIn
+import androidx.camera.camera2.interop.Camera2CameraControl
+import androidx.camera.camera2.interop.CaptureRequestOptions
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.core.Camera
 import androidx.camera.core.ImageAnalysis
+import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.FilterChip
@@ -21,6 +34,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,6 +45,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -40,10 +55,12 @@ import com.realworldmagic.artoolbox.camera.AnalysisConfig
 import com.realworldmagic.artoolbox.camera.CameraView
 import com.realworldmagic.artoolbox.camera.ThrottledAnalyzer
 import com.realworldmagic.artoolbox.camera.toArgbFrame
+import com.realworldmagic.artoolbox.history.HistoryStore
 import com.realworldmagic.artoolbox.ui.components.ToolScaffold
 import com.realworldmagic.core.color.Argb
 import com.realworldmagic.core.color.BasicColorClassifier
 import com.realworldmagic.core.color.ColorBlindness
+import com.realworldmagic.core.color.ColorFilters
 import com.realworldmagic.core.color.ColorNamer
 import com.realworldmagic.core.color.ColorSampler
 import com.realworldmagic.core.color.ColorSpaces
@@ -51,6 +68,7 @@ import com.realworldmagic.core.color.ColorVisionDeficiency
 import com.realworldmagic.core.color.DominantColors
 import com.realworldmagic.core.color.WhiteBalance
 import com.realworldmagic.core.color.WhiteBalanceGains
+import com.realworldmagic.core.history.MeasurementRecord
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -69,38 +87,83 @@ data class ColorReading(
     val raw: Int,
 )
 
+/** How the live preview is filtered for color-vision deficiencies. */
+private enum class CvdPreview(val label: String) { OFF("Off"), SIMULATE("Simulate"), ASSIST("Assist") }
+
 /** State shared with the analysis thread. */
 private class ColorAnalyzerState {
     @Volatile var gains: WhiteBalanceGains = WhiteBalanceGains.IDENTITY
     @Volatile var frozen = false
+    @Volatile var namer: ColorNamer = ColorNamer.DEFAULT
     var frameCount = 0
     var palette: List<Pair<Int, Double>> = emptyList()
 }
 
+/** Locks auto-exposure and auto-white-balance so readings stop drifting while comparing colors. */
+@OptIn(ExperimentalCamera2Interop::class)
+private fun setAeAwbLock(camera: Camera, lock: Boolean) {
+    Camera2CameraControl.from(camera.cameraControl).setCaptureRequestOptions(
+        CaptureRequestOptions.Builder()
+            .setCaptureRequestOption(CaptureRequest.CONTROL_AE_LOCK, lock)
+            .setCaptureRequestOption(CaptureRequest.CONTROL_AWB_LOCK, lock)
+            .build(),
+    )
+}
+
+/**
+ * Applies a 4x5 color matrix to everything the PreviewView draws, via a hardware layer paint.
+ * Works with PreviewView's COMPATIBLE (TextureView) mode, which CameraView uses.
+ */
+private fun PreviewView.applyColorMatrix(matrix: FloatArray?) {
+    if (matrix == null) {
+        setLayerType(View.LAYER_TYPE_NONE, null)
+    } else {
+        setLayerType(View.LAYER_TYPE_HARDWARE, Paint().apply { colorFilter = ColorMatrixColorFilter(ColorMatrix(matrix)) })
+    }
+}
+
 @Composable
 fun ColorScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
     var reading by remember { mutableStateOf<ColorReading?>(null) }
     var frozen by remember { mutableStateOf(false) }
     var calibrated by remember { mutableStateOf(false) }
-    var cvd by remember { mutableStateOf<ColorVisionDeficiency?>(null) }
+    var aeLocked by remember { mutableStateOf(false) }
+    var xkcd by remember { mutableStateOf(false) }
+    var cvd by remember { mutableStateOf(ColorVisionDeficiency.DEUTERANOPIA) }
+    var cvdPreview by remember { mutableStateOf(CvdPreview.OFF) }
+    var camera by remember { mutableStateOf<Camera?>(null) }
+    var previewView by remember { mutableStateOf<PreviewView?>(null) }
+    var savedMessage by remember { mutableStateOf<String?>(null) }
     val state = remember { ColorAnalyzerState() }
-    val namer = remember { ColorNamer.DEFAULT }
     val clipboard = LocalClipboardManager.current
 
+    LaunchedEffect(xkcd) { state.namer = if (xkcd) ColorNamer.XKCD else ColorNamer.DEFAULT }
+    LaunchedEffect(aeLocked, camera) { camera?.let { setAeAwbLock(it, aeLocked) } }
+    LaunchedEffect(cvd, cvdPreview, previewView) {
+        previewView?.applyColorMatrix(
+            when (cvdPreview) {
+                CvdPreview.OFF -> null
+                CvdPreview.SIMULATE -> ColorFilters.simulation(cvd)
+                CvdPreview.ASSIST -> ColorFilters.correction(cvd)
+            },
+        )
+    }
+
     val analyzer = remember {
-        ThrottledAnalyzer(maxFps = 10) { proxy ->
+        ThrottledAnalyzer.thermalAware(baseFps = 10) { proxy ->
             val frame = try {
                 proxy.toArgbFrame(step = 2)
             } finally {
                 proxy.close()
             }
-            if (state.frozen) return@ThrottledAnalyzer
+            if (state.frozen) return@thermalAware
             // The reticle sits at the view centre; with FILL_CENTER the view centre is the image centre,
             // so rotation does not matter for the sample position.
             val radius = (min(frame.width, frame.height) * 0.04).roundToInt().coerceAtLeast(3)
             val sample = ColorSampler.sample(
                 frame.pixels, frame.width, frame.height, frame.width / 2, frame.height / 2, radius,
-            ) ?: return@ThrottledAnalyzer
+            ) ?: return@thermalAware
             val corrected = state.gains.apply(sample.color)
             // The palette is the expensive part; refresh it about once a second.
             if (state.frameCount++ % 10 == 0) {
@@ -111,7 +174,7 @@ fun ColorScreen(onBack: () -> Unit) {
             val lab = ColorSpaces.rgbToLab(corrected)
             reading = ColorReading(
                 color = corrected,
-                name = namer.name(corrected),
+                name = state.namer.name(corrected),
                 family = BasicColorClassifier.classify(corrected).displayName,
                 hex = ColorSpaces.toHex(corrected),
                 rgb = "RGB ${Argb.red(corrected)}, ${Argb.green(corrected)}, ${Argb.blue(corrected)}",
@@ -128,7 +191,7 @@ fun ColorScreen(onBack: () -> Unit) {
     ToolScaffold(
         title = "Color",
         onBack = onBack,
-        status = r?.let { "${it.name} · ${it.family}" } ?: "Point the circle at a color",
+        status = savedMessage ?: r?.let { "${it.name} · ${it.family}" } ?: "Point the circle at a color",
         actions = {
             TextButton(onClick = {
                 frozen = !frozen
@@ -140,9 +203,31 @@ fun ColorScreen(onBack: () -> Unit) {
                 ColorPanel(
                     r = r,
                     calibrated = calibrated,
+                    aeLocked = aeLocked,
+                    xkcd = xkcd,
                     cvd = cvd,
+                    cvdPreview = cvdPreview,
                     onCvd = { cvd = it },
+                    onCvdPreview = { cvdPreview = it },
+                    onXkcd = { xkcd = it },
+                    onAeLock = { aeLocked = it },
                     onCopy = { clipboard.setText(AnnotatedString(r.hex)) },
+                    onSave = {
+                        HistoryStore.get(context).add(
+                            MeasurementRecord(
+                                HistoryStore.newId(), System.currentTimeMillis(), "color", r.name,
+                                listOf(
+                                    MeasurementRecord.Entry("Name", r.name),
+                                    MeasurementRecord.Entry("Family", r.family),
+                                    MeasurementRecord.Entry("HEX", r.hex),
+                                    MeasurementRecord.Entry("RGB", r.rgb.removePrefix("RGB ")),
+                                    MeasurementRecord.Entry("HSV", r.hsv.removePrefix("HSV ")),
+                                    MeasurementRecord.Entry("LAB", r.lab.removePrefix("LAB ")),
+                                ),
+                            ),
+                        )
+                        savedMessage = "Saved ${r.name}"
+                    },
                     onCalibrate = {
                         if (calibrated) {
                             state.gains = WhiteBalanceGains.IDENTITY
@@ -161,8 +246,16 @@ fun ColorScreen(onBack: () -> Unit) {
             Modifier.fillMaxSize(),
             analysisConfig = AnalysisConfig(outputFormat = ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888),
             analyzer = analyzer,
+            onCamera = { camera = it },
+            onPreviewView = { previewView = it },
         )
         Reticle(r?.color, Modifier.fillMaxSize())
+    }
+    LaunchedEffect(savedMessage) {
+        if (savedMessage != null) {
+            kotlinx.coroutines.delay(2000)
+            savedMessage = null
+        }
     }
 }
 
@@ -183,9 +276,16 @@ private fun Reticle(color: Int?, modifier: Modifier) {
 private fun ColorPanel(
     r: ColorReading,
     calibrated: Boolean,
-    cvd: ColorVisionDeficiency?,
-    onCvd: (ColorVisionDeficiency?) -> Unit,
+    aeLocked: Boolean,
+    xkcd: Boolean,
+    cvd: ColorVisionDeficiency,
+    cvdPreview: CvdPreview,
+    onCvd: (ColorVisionDeficiency) -> Unit,
+    onCvdPreview: (CvdPreview) -> Unit,
+    onXkcd: (Boolean) -> Unit,
+    onAeLock: (Boolean) -> Unit,
     onCopy: () -> Unit,
+    onSave: () -> Unit,
     onCalibrate: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -206,6 +306,7 @@ private fun ColorPanel(
                 Text("Reading: $confidence", color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.bodySmall)
             }
             OutlinedButton(onClick = onCopy) { Text("Copy", color = Color.White) }
+            OutlinedButton(onClick = onSave) { Text("Save", color = Color.White) }
         }
         Text(
             "${r.rgb}   ${r.hsv}   ${r.lab}",
@@ -218,29 +319,45 @@ private fun ColorPanel(
                 }
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedButton(onClick = onCalibrate) {
-                Text(if (calibrated) "Reset white" else "Set as white", color = Color.White)
-            }
-            FilterChip(selected = cvd == null, onClick = { onCvd(null) }, label = { Text("Normal") })
-            FilterChip(
-                selected = cvd == ColorVisionDeficiency.DEUTERANOPIA,
-                onClick = { onCvd(ColorVisionDeficiency.DEUTERANOPIA) },
-                label = { Text("Deutan") },
-            )
-            FilterChip(
-                selected = cvd == ColorVisionDeficiency.PROTANOPIA,
-                onClick = { onCvd(ColorVisionDeficiency.PROTANOPIA) },
-                label = { Text("Protan") },
-            )
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedButton(onClick = onCalibrate) { Text(if (calibrated) "Reset white" else "Set as white", color = Color.White) }
+            FilterChip(selected = aeLocked, onClick = { onAeLock(!aeLocked) }, label = { Text("Lock exposure") })
+            FilterChip(selected = xkcd, onClick = { onXkcd(!xkcd) }, label = { Text("Everyday names") })
         }
-        if (cvd != null) {
-            // How the sampled color looks with the chosen deficiency, next to the original.
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(28.dp).background(Color(r.color), CircleShape))
-                Text("looks like", color = Color.White)
-                Box(Modifier.size(28.dp).background(Color(ColorBlindness.simulate(r.color, cvd)), CircleShape))
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ColorVisionDeficiency.entries.forEach { t ->
+                FilterChip(
+                    selected = cvd == t,
+                    onClick = { onCvd(t) },
+                    label = {
+                        Text(
+                            when (t) {
+                                ColorVisionDeficiency.PROTANOPIA -> "Protan"
+                                ColorVisionDeficiency.DEUTERANOPIA -> "Deutan"
+                                ColorVisionDeficiency.TRITANOPIA -> "Tritan"
+                            },
+                        )
+                    },
+                )
             }
+            CvdPreview.entries.forEach { p ->
+                FilterChip(selected = cvdPreview == p, onClick = { onCvdPreview(p) }, label = { Text("View: ${p.label}") })
+            }
+        }
+        // How the sampled color looks with the chosen deficiency, next to the original.
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(28.dp).background(Color(r.color), CircleShape))
+            Text("looks like", color = Color.White)
+            Box(Modifier.size(28.dp).background(Color(ColorBlindness.simulate(r.color, cvd)), CircleShape))
+            Text("to someone with ${cvd.name.lowercase()}", color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.bodySmall)
         }
     }
 }

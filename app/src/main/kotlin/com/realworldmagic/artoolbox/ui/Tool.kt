@@ -5,6 +5,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Face
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Straighten
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -22,4 +23,5 @@ enum class Tool(
     SHAPES(R.string.tool_shapes, R.string.tool_shapes_desc, Icons.Filled.Category),
     FACE(R.string.tool_face, R.string.tool_face_desc, Icons.Filled.Face),
     LEVEL(R.string.tool_level, R.string.tool_level_desc, Icons.Filled.CenterFocusStrong),
+    HISTORY(R.string.tool_history, R.string.tool_history_desc, Icons.Filled.History, needsCamera = false),
 }
