@@ -1,6 +1,10 @@
 package com.realworldmagic.artoolbox.camera
 
+import android.hardware.camera2.CameraCaptureSession
 import android.util.Size
+import androidx.annotation.OptIn
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -44,6 +48,8 @@ fun CameraView(
     onCamera: (Camera) -> Unit = {},
     /** Gives callers the PreviewView, e.g. to grab `previewView.bitmap` for a freeze-frame. */
     onPreviewView: (PreviewView) -> Unit = {},
+    /** Receives every preview capture result (exposure time, ISO, aperture) for tools such as the light meter. */
+    captureCallback: CameraCaptureSession.CaptureCallback? = null,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -57,7 +63,7 @@ fun CameraView(
     val currentAnalyzer = rememberUpdatedState(analyzer)
     val currentOnCamera = rememberUpdatedState(onCamera)
 
-    DisposableEffect(lifecycleOwner, lensFacing, analysisConfig, analyzer != null) {
+    DisposableEffect(lifecycleOwner, lensFacing, analysisConfig, analyzer != null, captureCallback) {
         val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "camera-analysis") }
         val providerFuture = ProcessCameraProvider.getInstance(context)
         var provider: ProcessCameraProvider? = null
@@ -66,8 +72,9 @@ fun CameraView(
             val p = providerFuture.get().also { provider = it }
             val ratio = ResolutionSelector.Builder()
                 .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
-            val preview = Preview.Builder()
-                .setResolutionSelector(ratio.build())
+            val previewBuilder = Preview.Builder().setResolutionSelector(ratio.build())
+            if (captureCallback != null) attachCaptureCallback(previewBuilder, captureCallback)
+            val preview = previewBuilder
                 .build()
                 .also { it.surfaceProvider = previewView.surfaceProvider }
 
@@ -108,4 +115,9 @@ fun CameraView(
     }
 
     AndroidView(factory = { previewView }, modifier = modifier)
+}
+
+@OptIn(ExperimentalCamera2Interop::class)
+private fun attachCaptureCallback(builder: Preview.Builder, callback: CameraCaptureSession.CaptureCallback) {
+    Camera2Interop.Extender(builder).setSessionCaptureCallback(callback)
 }

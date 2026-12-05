@@ -63,6 +63,8 @@ dependencies {
 
     // Bundled model (~ +3 MB) so face detection works offline and without Play services download.
     implementation(libs.mlkit.face.detection)
+    implementation(libs.mlkit.barcode.scanning)
+    implementation(libs.mlkit.text.recognition)
 
     // ARCore is optional at runtime (manifest declares "optional"); used only by the AR measure mode.
     implementation(libs.arcore)

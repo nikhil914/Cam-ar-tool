@@ -57,6 +57,7 @@ import com.realworldmagic.artoolbox.ui.components.ToolScaffold
 import com.realworldmagic.artoolbox.ui.theme.OverlayColors
 import com.realworldmagic.core.geom.Point2
 import com.realworldmagic.core.history.MeasurementRecord
+import com.realworldmagic.core.filter.RobustStats
 import com.realworldmagic.core.measure.GravityMath
 import com.realworldmagic.core.measure.Length
 import com.realworldmagic.core.measure.PlanarMeasurer
@@ -333,6 +334,32 @@ private fun TiltMeasure(onBack: () -> Unit, units: UnitSystem, chips: @Composabl
     var base by remember { mutableStateOf<Vec3?>(null) }
     var top by remember { mutableStateOf<Vec3?>(null) }
     var savedMessage by remember { mutableStateOf<String?>(null) }
+    // Hold-steady averaging: collect ~1 s of gravity samples, drop shaky outliers, average the rest.
+    var sampling by remember { mutableStateOf<TiltTarget?>(null) }
+    val samples = remember { mutableListOf<Vec3>() }
+    var samplingStartNs by remember { mutableStateOf(0L) }
+    var steadinessDeg by remember { mutableStateOf<Double?>(null) }
+    LaunchedEffect(sample) {
+        val target = sampling ?: return@LaunchedEffect
+        val g = gravity ?: return@LaunchedEffect
+        val ts = sample?.timestampNs ?: return@LaunchedEffect
+        if (samples.isEmpty()) samplingStartNs = ts
+        samples += g
+        if (ts - samplingStartNs >= 1_000_000_000L && samples.size >= 5) {
+            val avg = averageGravity(samples)
+            steadinessDeg = avg.second
+            when (target) {
+                TiltTarget.BASE -> { base = avg.first; top = null }
+                TiltTarget.TOP -> top = avg.first
+            }
+            samples.clear()
+            sampling = null
+        }
+    }
+    fun startSampling(t: TiltTarget) {
+        samples.clear()
+        sampling = t
+    }
 
     val elevationDeg = gravity?.takeIf { it.length > 0.1 }?.let { Math.toDegrees(GravityMath.backCameraElevationRad(it)) }
     val result = base?.let { runCatching { TiltMeasurer.measure(Length(cameraHeightM.toDouble()), it, top) }.getOrNull() }
@@ -348,6 +375,7 @@ private fun TiltMeasure(onBack: () -> Unit, units: UnitSystem, chips: @Composabl
         elevationDeg == null -> "Waiting for motion sensor…"
         base == null -> "Aim the cross at the object's base (where it meets the ground)" +
             (live?.let { " · ${it.distance.formatAuto(units)}" } ?: "")
+        sampling != null -> "Hold steady…"
         top == null -> "Distance ${fmt(result?.distance, result?.distanceError)} · now aim at the top"
         else -> "Height ${fmt(result?.height, result?.heightError)}"
     }
@@ -366,10 +394,10 @@ private fun TiltMeasure(onBack: () -> Unit, units: UnitSystem, chips: @Composabl
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Button(enabled = gravity != null && (elevationDeg ?: 0.0) < -1.0, onClick = { base = gravity; top = null }) {
+                    Button(enabled = gravity != null && sampling == null && (elevationDeg ?: 0.0) < -1.0, onClick = { startSampling(TiltTarget.BASE) }) {
                         Text(if (base == null) "Mark base" else "Re-mark base")
                     }
-                    Button(enabled = base != null && gravity != null, onClick = { top = gravity }) { Text("Mark top") }
+                    Button(enabled = base != null && gravity != null && sampling == null, onClick = { startSampling(TiltTarget.TOP) }) { Text("Mark top") }
                     OutlinedButton(onClick = { base = null; top = null }) { Text("Reset", color = Color.White) }
                     OutlinedButton(enabled = result != null, onClick = {
                         val r = result ?: return@OutlinedButton
@@ -383,6 +411,9 @@ private fun TiltMeasure(onBack: () -> Unit, units: UnitSystem, chips: @Composabl
                         )
                         savedMessage = "Saved to history"
                     }) { Text("Save", color = Color.White) }
+                }
+                steadinessDeg?.let {
+                    Text("Aim wobble ±%.2f°".format(it), color = if (it > 0.5) OverlayColors.Warn else Color.White, style = MaterialTheme.typography.bodySmall)
                 }
                 result?.let { r ->
                     Text("Distance: ${fmt(r.distance, r.distanceError)}", color = Color.White, style = MaterialTheme.typography.titleMedium)
@@ -418,3 +449,22 @@ private fun TiltMeasure(onBack: () -> Unit, units: UnitSystem, chips: @Composabl
         }
     }
 }
+
+private enum class TiltTarget { BASE, TOP }
+
+/**
+ * Robust average of gravity samples: rejects samples whose camera elevation is more than 3 robust sigmas
+ * from the median, then averages the rest. Returns the averaged vector and the elevation sigma in degrees.
+ */
+private fun averageGravity(samples: List<Vec3>): Pair<Vec3, Double> {
+    val elev = samples.map { Math.toDegrees(GravityMath.backCameraElevationRad(it)) }
+    val med = RobustStats.median(elev)!!
+    val sigma = maxOf(RobustStats.madSigma(elev)!!, 0.05)
+    val kept = samples.filterIndexed { i, _ -> kotlin.math.abs(elev[i] - med) <= 3 * sigma }.ifEmpty { samples }
+    var sum = Vec3(0.0, 0.0, 0.0)
+    for (v in kept) sum += v
+    val mean = sum / kept.size.toDouble()
+    val keptElev = kept.map { Math.toDegrees(GravityMath.backCameraElevationRad(it)) }
+    return mean to (RobustStats.robustMean(keptElev)?.sigma ?: 0.0)
+}
+

@@ -71,14 +71,22 @@ Color, Shapes, Faces, Measure (card + tilt), Level.
 - ⏳ Not done yet: compile + device test; ARCore plane visualisation; snapping to edges; 3D labels
   occlusion; One Euro on shape overlays; history detail screen.
 
-### Phase 3 — More instruments (ranked by wow ÷ effort)
-1. Protractor (angle between two taps / two detected edges)
-2. Light meter (lux sensor + camera EV100 = log2(N²/t) − log2(ISO/100))
-3. Compass/heading overlay with tilt compensation
-4. Magnetometer "metal detector"
-5. QR/barcode (ML Kit) and OCR + translate (ML Kit text v2)
-6. Tree / building height (tilt method with averaging)
-7. Sun path / horizon AR, optical-flow speed (stretch)
+### Phase 3 — More instruments (code written, `:app` not yet compiled)
+1. ✅ Protractor: three draggable handles on the preview (snap 15°, reflex), plus a tilt inclinometer with zero/hold.
+2. ✅ Light meter: ambient lux + incident EV100, scene EV100 from the camera's own auto-exposure
+   (Camera2 capture results via `CameraView(captureCallback=…)`), suggested shutter for a chosen f-stop / ISO.
+3. ✅ Compass overlay: tilt-compensated heading for the back camera, horizon with 15° ticks, true north from
+   `GeomagneticField` declination when location is granted, figure-8 calibration hint.
+4. ✅ Metal detector: uncalibrated magnetometer magnitude vs. baseline (`core/sensor/MetalDetector`), gauge,
+   trace, Geiger-style beeps.
+5. ✅ Scanner: ML Kit barcode-scanning 17.3.0 + text-recognition 16.0.1 (bundled Latin). Payload parser
+   (`core/scan/BarcodePayload`: URL, Wi-Fi, tel, mailto/MATMSG, SMS, geo, MECARD, vCard) with one-tap actions;
+   OCR freeze/copy/share. Translate not added (on-device model download, ~30 MB per language).
+6. ✅ Tree / building height: tilt mode now averages ~1 s of samples per mark with robust outlier rejection
+   (`core/filter/RobustStats`, `TimedSampler`) and shows aim wobble.
+7. ✅ Sun path AR: NOAA sun position (`core/astro/SunPosition`, sunrise/sunset tested to ±3 min) projected
+   into the preview by `SkyProjector` using camera FOV from Camera2 characteristics. Coarse location only.
+   ⏳ Optical-flow speed not done (stretch).
 
 ### Phase 4 — Ship
 - Robolectric + Roborazzi screenshot tests; device matrix incl. one non-ARCore phone.

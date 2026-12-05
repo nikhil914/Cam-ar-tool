@@ -14,6 +14,16 @@
     <string name="tool_face_desc">Outline faces with smile and eyes-open hints.</string>
     <string name="tool_level">Level</string>
     <string name="tool_level_desc">Bubble level and inclinometer overlay.</string>
+    <string name="tool_protractor">Protractor</string>
+    <string name="tool_protractor_desc">Measure angles on screen or tilt angles against gravity.</string>
+    <string name="tool_scanner">Scanner</string>
+    <string name="tool_scanner_desc">Read QR codes, barcodes and printed text.</string>
+    <string name="tool_compass">Compass &amp; Sun</string>
+    <string name="tool_compass_desc">Heading overlay and today\'s sun path in the sky.</string>
+    <string name="tool_light">Light meter</string>
+    <string name="tool_light_desc">Lux, EV and suggested camera settings.</string>
+    <string name="tool_metal">Metal detector</string>
+    <string name="tool_metal_desc">Find magnets, steel and wiring with the magnetometer.</string>
     <string name="tool_history">History</string>
     <string name="tool_history_desc">Saved measurements and colors. Share or export as CSV.</string>
     <string name="freeze">Freeze</string>

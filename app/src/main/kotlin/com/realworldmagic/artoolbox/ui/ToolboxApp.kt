@@ -10,6 +10,11 @@ import androidx.compose.runtime.setValue
 import com.realworldmagic.artoolbox.camera.CameraPermissionGate
 import com.realworldmagic.artoolbox.history.HistoryScreen
 import com.realworldmagic.artoolbox.tools.color.ColorScreen
+import com.realworldmagic.artoolbox.tools.compass.CompassScreen
+import com.realworldmagic.artoolbox.tools.light.LightMeterScreen
+import com.realworldmagic.artoolbox.tools.metal.MetalDetectorScreen
+import com.realworldmagic.artoolbox.tools.protractor.ProtractorScreen
+import com.realworldmagic.artoolbox.tools.scan.ScannerScreen
 import com.realworldmagic.artoolbox.tools.face.FaceScreen
 import com.realworldmagic.artoolbox.tools.level.LevelScreen
 import com.realworldmagic.artoolbox.tools.measure.MeasureScreen
@@ -47,6 +52,11 @@ private fun ToolContent(tool: Tool, onBack: () -> Unit) {
         Tool.SHAPES -> ShapesScreen(onBack)
         Tool.FACE -> FaceScreen(onBack)
         Tool.LEVEL -> LevelScreen(onBack)
+        Tool.PROTRACTOR -> ProtractorScreen(onBack)
+        Tool.SCANNER -> ScannerScreen(onBack)
+        Tool.COMPASS -> CompassScreen(onBack)
+        Tool.LIGHT -> LightMeterScreen(onBack)
+        Tool.METAL -> MetalDetectorScreen(onBack)
         Tool.HISTORY -> HistoryScreen(onBack)
     }
 }
