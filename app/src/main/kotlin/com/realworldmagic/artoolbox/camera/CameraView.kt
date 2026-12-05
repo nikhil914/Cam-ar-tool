@@ -42,6 +42,8 @@ fun CameraView(
     analysisConfig: AnalysisConfig = AnalysisConfig(),
     analyzer: ImageAnalysis.Analyzer? = null,
     onCamera: (Camera) -> Unit = {},
+    /** Gives callers the PreviewView, e.g. to grab `previewView.bitmap` for a freeze-frame. */
+    onPreviewView: (PreviewView) -> Unit = {},
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -51,6 +53,7 @@ fun CameraView(
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
         }
     }
+    androidx.compose.runtime.LaunchedEffect(previewView) { onPreviewView(previewView) }
     val currentAnalyzer = rememberUpdatedState(analyzer)
     val currentOnCamera = rememberUpdatedState(onCamera)
 
