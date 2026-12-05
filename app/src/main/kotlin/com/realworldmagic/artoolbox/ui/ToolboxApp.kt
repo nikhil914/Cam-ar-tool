@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import com.realworldmagic.artoolbox.camera.CameraPermissionGate
+import com.realworldmagic.artoolbox.about.AboutScreen
 import com.realworldmagic.artoolbox.history.HistoryScreen
 import com.realworldmagic.artoolbox.tools.color.ColorScreen
 import com.realworldmagic.artoolbox.tools.compass.CompassScreen
@@ -58,5 +59,6 @@ private fun ToolContent(tool: Tool, onBack: () -> Unit) {
         Tool.LIGHT -> LightMeterScreen(onBack)
         Tool.METAL -> MetalDetectorScreen(onBack)
         Tool.HISTORY -> HistoryScreen(onBack)
+        Tool.ABOUT -> AboutScreen(onBack)
     }
 }

@@ -2,6 +2,7 @@
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.roborazzi)
 }
 
 android {
@@ -12,8 +13,23 @@ android {
         applicationId = "com.realworldmagic.artoolbox"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        // CI passes -PversionCode=<run number>; local builds stay at 1.
+        versionCode = (findProperty("versionCode") as String?)?.toInt() ?: 1
+        versionName = (findProperty("versionName") as String?) ?: "0.1.0"
+    }
+
+    // Release signing comes only from the environment (CI secrets or a local shell), never from the repo.
+    // Without these variables the release build is unsigned; sign it with your upload key before sending it to Play.
+    val keystorePath = System.getenv("ARTOOLBOX_KEYSTORE")?.takeIf { it.isNotBlank() }
+    signingConfigs {
+        if (keystorePath != null) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("ARTOOLBOX_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("ARTOOLBOX_KEY_ALIAS")
+                keyPassword = System.getenv("ARTOOLBOX_KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
@@ -21,6 +37,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            if (keystorePath != null) signingConfig = signingConfigs.getByName("release")
         }
     }
 
@@ -35,7 +52,18 @@ android {
 
     testOptions {
         unitTests.isIncludeAndroidResources = true
+        unitTests.all { it.systemProperty("robolectric.pixelCopyRenderMode", "hardware") }
     }
+
+    packaging {
+        // Keep native libraries uncompressed and page-aligned in the APK (required for 16 KB devices).
+        jniLibs.useLegacyPackaging = false
+    }
+}
+
+// Screenshot baselines live in the repo so CI can verify them; record with :app:recordRoborazziDebug.
+roborazzi {
+    outputDir.set(file("src/test/screenshots"))
 }
 
 dependencies {
@@ -71,4 +99,10 @@ dependencies {
 
     testImplementation(libs.junit4)
     testImplementation(libs.robolectric)
+    testImplementation(platform(libs.androidx.compose.bom))
+    testImplementation(libs.androidx.compose.ui.test.junit4)
+    testImplementation(libs.roborazzi)
+    testImplementation(libs.roborazzi.compose)
+    testImplementation(libs.roborazzi.junit.rule)
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
 }

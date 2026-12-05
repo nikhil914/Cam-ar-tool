@@ -88,13 +88,21 @@ Color, Shapes, Faces, Measure (card + tilt), Level.
    into the preview by `SkyProjector` using camera FOV from Camera2 characteristics. Coarse location only.
    ⏳ Optical-flow speed not done (stretch).
 
-### Phase 4 — Ship
-- Robolectric + Roborazzi screenshot tests; device matrix incl. one non-ARCore phone.
-- 16 KB page-size check on all native deps; App Bundle; Play data-safety form ("no data collected").
-- Monetization: free core tools, one-time Pro (AR multi-point, history/export, extra instruments). No weekly plans.
+### Phase 4 — Ship (tooling written; first real build happens in CI)
+- ✅ GitHub Actions CI (`.github/workflows/android.yml`): core tests, debug build, Robolectric/Roborazzi
+  tests, lint, release AAB/APK, 16 KB check, artifacts.
+- ✅ Release signing from environment variables only; versionCode/versionName from Gradle properties.
+- ✅ `scripts/check_16kb.py` (ELF PT_LOAD alignment + APK zip alignment), with self-tests;
+  `jniLibs.useLegacyPackaging = false`.
+- ✅ Screenshot tests for camera-free screens (Home light/dark at 1.3x font, About, Metal detector).
+- ✅ About screen: privacy summary, required ARCore disclosure, accuracy note, open-source notices.
+- ✅ `docs/RELEASE.md` (checklist, device matrix, Play Console notes), `docs/PRIVACY.md` (draft policy).
+- ⏳ Fix whatever the first CI build reports; record and commit screenshot baselines.
+- ⏳ Verify ML Kit / ARCore data disclosures before the data-safety form ("no data collected" is unverified).
+- ⏳ Manual device matrix; Play Billing for Pro (needs a Play Console product ID first).
 
 ## Known risks
-- Google Maven/`dl.google.com` was unreachable from the build container, so `:app` has not been
-  compiled there; `:core` is fully built and tested. Verify `./gradlew :app:assembleDebug` locally.
+- `:app` has never been compiled: the build container has no Android SDK (license not accepted there).
+  The CI workflow is the first build; `:core` is fully built and tested.
 - Intrinsics scaling (sensor → analysis crop/rotation/zoom) is the most common measurement bug — lock zoom while measuring.
 - White balance limits color-name accuracy; calibration UX matters more than the naming math.

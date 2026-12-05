@@ -24,6 +24,8 @@
     <string name="tool_light_desc">Lux, EV and suggested camera settings.</string>
     <string name="tool_metal">Metal detector</string>
     <string name="tool_metal_desc">Find magnets, steel and wiring with the magnetometer.</string>
+    <string name="tool_about">About</string>
+    <string name="tool_about_desc">Privacy, accuracy and open-source notices.</string>
     <string name="tool_history">History</string>
     <string name="tool_history_desc">Saved measurements and colors. Share or export as CSV.</string>
     <string name="freeze">Freeze</string>

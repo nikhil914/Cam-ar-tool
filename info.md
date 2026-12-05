@@ -148,3 +148,10 @@ manifest: ACCESS_COARSE_LOCATION (asked only when Sun path is turned on), uses-f
 assumption (?): compass/sun overlay assumes portrait use; landscape heading not rotation-corrected for BACK_CAMERA axis (camera axis is rotation-invariant, roll uses display rotation)
 pending: compile/device test; optical-flow speed; ML Kit translate; Phase 4 ship tasks
 
+## PHASE4 (2026-12-05)
+done (v): scripts/check_16kb.py + scripts/test_check_16kb.py (4 tests pass locally: python3 -m unittest scripts/test_check_16kb.py)
+done (u, unrun): .github/workflows/android.yml (jobs core → app; ubuntu-latest, temurin 17, gradle/actions/setup-gradle@v4; assembleDebug testDebugUnitTest lintDebug, verifyRoborazziDebug if app/src/test/screenshots exists, bundleRelease assembleRelease, check_16kb, upload-artifact app-outputs) | app/build.gradle.kts: roborazzi plugin 1.81.0 (outputDir src/test/screenshots), robolectric 4.18.1, compose ui-test-junit4, signingConfig from env ARTOOLBOX_KEYSTORE/_KEYSTORE_PASSWORD/_KEY_ALIAS/_KEY_PASSWORD (blank = unsigned), versionCode/versionName from -P props, jniLibs.useLegacyPackaging=false, unitTests robolectric.pixelCopyRenderMode=hardware | tests: app/src/test/.../ScreenshotTest (Home, About, Metal no-sensor, Home night 1.3x; @Config sdk 35 Pixel7) + ToolCatalogTest | about/AboutScreen + Tool.ABOUT (ARCore required disclosure text, notices)
+docs: docs/RELEASE.md, docs/PRIVACY.md (draft, contact placeholder)
+open (?): ML Kit + ARCore data-disclosure answers for Play data safety not verified; roborazzi plugin resolution via gradlePluginPortal not verified; lint may fail first run
+not done: Play Billing (needs Play Console product id), manual device matrix, screenshot baselines
+

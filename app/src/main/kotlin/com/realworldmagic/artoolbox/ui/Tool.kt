@@ -11,6 +11,7 @@ import androidx.compose.material.icons.filled.SquareFoot
 import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Straighten
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -34,4 +35,5 @@ enum class Tool(
     LIGHT(R.string.tool_light, R.string.tool_light_desc, Icons.Filled.LightMode),
     METAL(R.string.tool_metal, R.string.tool_metal_desc, Icons.Filled.Sensors, needsCamera = false),
     HISTORY(R.string.tool_history, R.string.tool_history_desc, Icons.Filled.History, needsCamera = false),
+    ABOUT(R.string.tool_about, R.string.tool_about_desc, Icons.Filled.Info, needsCamera = false),
 }
