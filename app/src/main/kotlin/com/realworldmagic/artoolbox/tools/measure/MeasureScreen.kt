@@ -26,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -131,9 +132,17 @@ private fun CardMeasure(onBack: () -> Unit, units: UnitSystem, chips: @Composabl
     var savedMessage by remember { mutableStateOf<String?>(null) }
     val corners = remember { mutableStateListOf<Offset>() }
     val points = remember { mutableStateListOf<Offset>() }
+    // Taps that are nearly in a line (or on the same spot) give no usable homography; ask for new corners instead of crashing.
     val measurer = remember(corners.toList(), reference) {
-        if (corners.size == 4) PlanarMeasurer.forReference(PlanarMeasurer.orderCorners(corners.map { it.toPoint() }), reference) else null
+        if (corners.size == 4) {
+            runCatching {
+                PlanarMeasurer.forReference(PlanarMeasurer.orderCorners(corners.map { it.toPoint() }), reference)
+            }.getOrNull()
+        } else {
+            null
+        }
     }
+    val measurerState = rememberUpdatedState(measurer)
     val textMeasurer = rememberTextMeasurer()
 
     val analyzer = remember(reference) {
@@ -160,12 +169,15 @@ private fun CardMeasure(onBack: () -> Unit, units: UnitSystem, chips: @Composabl
 
     fun segments(): List<Pair<Offset, Offset>> = (1 until points.size step 2).map { points[it - 1] to points[it] }
 
-    fun label(a: Offset, b: Offset) = measurer?.distance(a.toPoint(), b.toPoint())?.formatAuto(units)
+    fun distance(a: Offset, b: Offset): Length? = measurer?.let { m -> runCatching { m.distance(a.toPoint(), b.toPoint()) }.getOrNull() }
+
+    fun label(a: Offset, b: Offset) = distance(a, b)?.formatAuto(units)
 
     val status = savedMessage ?: when {
         frozen == null && detection?.locked == true -> "${reference.displayName} found: tap Freeze"
         frozen == null -> "Lay a ${reference.displayName} flat beside the object"
         corners.size < 4 -> "Tap corner ${corners.size + 1} of 4 of the ${reference.displayName}"
+        measurer == null -> "Those corners don't form a card shape: tap Undo and place them again"
         points.size < 2 -> "Tap two points on the same surface to measure"
         else -> segments().lastOrNull()?.let { (a, b) -> label(a, b) } ?: ""
     }
@@ -185,7 +197,12 @@ private fun CardMeasure(onBack: () -> Unit, units: UnitSystem, chips: @Composabl
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (frozen == null) {
                         Button(onClick = {
-                            frozen = previewView?.bitmap?.asImageBitmap()
+                            val bitmap = previewView?.bitmap
+                            if (bitmap == null) {
+                                savedMessage = "Camera is still starting, try again"
+                                return@Button
+                            }
+                            frozen = bitmap.asImageBitmap()
                             reset()
                             // Pre-fill corners from a locked detection, mapped into view (= bitmap) pixels.
                             val d = detection
@@ -206,9 +223,8 @@ private fun CardMeasure(onBack: () -> Unit, units: UnitSystem, chips: @Composabl
                         OutlinedButton(enabled = measurer != null && points.size >= 2, onClick = {
                             val still = frozen ?: return@OutlinedButton
                             val segs = segments()
-                            val entries = segs.mapIndexed { i, (a, b) ->
-                                val len = measurer!!.distance(a.toPoint(), b.toPoint())
-                                MeasurementRecord.Entry("Segment ${i + 1}", len.formatAuto(units), len.meters)
+                            val entries = segs.mapIndexedNotNull { i, (a, b) ->
+                                distance(a, b)?.let { len -> MeasurementRecord.Entry("Segment ${i + 1}", len.formatAuto(units), len.meters) }
                             }
                             val snapshot = renderSnapshot(still, corners.toList(), segs, ::label)
                             HistoryStore.get(context).add(
@@ -235,7 +251,13 @@ private fun CardMeasure(onBack: () -> Unit, units: UnitSystem, chips: @Composabl
                 Image(still, contentDescription = "Frozen frame", contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxSize())
                 Canvas(
                     Modifier.fillMaxSize().pointerInput(Unit) {
-                        detectTapGestures { tap -> if (corners.size < 4) corners.add(tap) else points.add(tap) }
+                        detectTapGestures { tap ->
+                            when {
+                                corners.size < 4 -> corners.add(tap)
+                                // Points only make sense once the corners give a valid reference.
+                                measurerState.value != null -> points.add(tap)
+                            }
+                        }
                     },
                 ) {
                     if (corners.isNotEmpty()) {

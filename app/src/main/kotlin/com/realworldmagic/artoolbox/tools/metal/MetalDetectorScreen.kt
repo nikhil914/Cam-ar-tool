@@ -35,6 +35,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.realworldmagic.artoolbox.sensors.hasSensor
 import com.realworldmagic.artoolbox.sensors.rememberSensor
 import com.realworldmagic.artoolbox.ui.components.ToolScaffold
@@ -59,12 +62,22 @@ fun MetalDetectorScreen(onBack: () -> Unit) {
     }
     val sample by rememberSensor(type ?: Sensor.TYPE_MAGNETIC_FIELD)
     val detector = remember { MetalDetector() }
+    // Uncalibrated readings include the phone's own hard-iron offset (often 100+ µT). Subtract the offset the
+    // system reported at the start and keep it fixed, so the magnitude is real but a nearby magnet is not learned away.
+    val hardIron = remember { arrayOfNulls<Vec3>(1) }
     val trace = remember { ArrayDeque<Float>() }
     var sound by remember { mutableStateOf(true) }
 
     val reading = remember(sample) {
         sample?.let { s ->
-            detector.update(Vec3(s.values[0].toDouble(), s.values[1].toDouble(), s.values[2].toDouble())).also { r ->
+            val raw = Vec3(s.values[0].toDouble(), s.values[1].toDouble(), s.values[2].toDouble())
+            val field = if (s.values.size >= 6) {
+                val bias = hardIron[0] ?: Vec3(s.values[3].toDouble(), s.values[4].toDouble(), s.values[5].toDouble()).also { hardIron[0] = it }
+                raw - bias
+            } else {
+                raw
+            }
+            detector.update(field).also { r ->
                 trace.addLast(r.level.toFloat())
                 while (trace.size > 240) trace.removeFirst()
             }
@@ -75,15 +88,19 @@ fun MetalDetectorScreen(onBack: () -> Unit) {
     val level by rememberUpdatedState(reading?.level ?: 0.0)
     val tone = remember { runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 70) }.getOrNull() }
     DisposableEffect(tone) { onDispose { tone?.release() } }
-    LaunchedEffect(sound, tone) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(sound, tone, lifecycle) {
         if (!sound || tone == null) return@LaunchedEffect
-        while (true) {
-            val interval = MetalDetector.beepIntervalMs(level)
-            if (interval == null) {
-                delay(100)
-            } else {
-                tone.startTone(ToneGenerator.TONE_PROP_BEEP, 40)
-                delay(interval)
+        // Only beep while the screen is in front; the sensor stops in the background and the last level would repeat forever.
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                val interval = MetalDetector.beepIntervalMs(level)
+                if (interval == null) {
+                    delay(100)
+                } else {
+                    tone.startTone(ToneGenerator.TONE_PROP_BEEP, 40)
+                    delay(interval)
+                }
             }
         }
     }

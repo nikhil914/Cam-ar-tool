@@ -1,5 +1,6 @@
 package com.realworldmagic.artoolbox.tools.face
 
+import android.content.pm.PackageManager
 import androidx.annotation.OptIn
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ExperimentalGetImage
@@ -14,6 +15,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -51,7 +53,11 @@ data class FaceFrame(val imageWidth: Int, val imageHeight: Int, val faces: List<
 @OptIn(ExperimentalGetImage::class)
 @Composable
 fun FaceScreen(onBack: () -> Unit) {
-    var lensFacing by remember { mutableStateOf(CameraSelector.LENS_FACING_FRONT) }
+    val context = LocalContext.current
+    var lensFacing by remember {
+        val hasFront = context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_FRONT)
+        mutableStateOf(if (hasFront) CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK)
+    }
     var frame by remember { mutableStateOf<FaceFrame?>(null) }
 
     val detector = remember {

@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.sp
 import com.realworldmagic.artoolbox.camera.CameraView
 import com.realworldmagic.artoolbox.sensors.coarseLocation
 import com.realworldmagic.artoolbox.sensors.hasCoarseLocation
+import com.realworldmagic.artoolbox.sensors.hasSensor
 import com.realworldmagic.artoolbox.sensors.rememberGravity
 import com.realworldmagic.artoolbox.sensors.rememberSensor
 import com.realworldmagic.artoolbox.tools.level.rememberDisplayRotation
@@ -114,7 +115,9 @@ fun CompassScreen(onBack: () -> Unit) {
     }
     val timeFmt = DateTimeFormatter.ofPattern("HH:mm").withZone(zone)
 
+    val hasCompass = remember { context.hasSensor(Sensor.TYPE_MAGNETIC_FIELD) }
     val status = when {
+        !hasCompass -> "This phone has no compass sensor"
         heading == null -> "Waiting for compass…"
         lowAccuracy -> "Compass needs calibration: wave the phone in a figure 8"
         showSun && location == null -> if (locationAsked && !context.hasCoarseLocation()) "Sun path needs location permission" else "Finding your location…"
