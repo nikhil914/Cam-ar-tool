@@ -9,6 +9,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -49,18 +52,25 @@ fun Context.sensorFlow(type: Int, delay: Int = SensorManager.SENSOR_DELAY_GAME):
 fun Context.gravityFlow(): Flow<SensorSample> =
     if (hasSensor(Sensor.TYPE_GRAVITY)) sensorFlow(Sensor.TYPE_GRAVITY) else sensorFlow(Sensor.TYPE_ACCELEROMETER)
 
+/** Latest sample of a sensor. Listens only while the app is visible, so sensors stop when it goes to the background. */
 @Composable
 fun rememberSensor(type: Int, delay: Int = SensorManager.SENSOR_DELAY_GAME): State<SensorSample?> {
     val context = LocalContext.current
-    return produceState<SensorSample?>(initialValue = null, type, delay) {
-        context.sensorFlow(type, delay).collect { value = it }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    return produceState<SensorSample?>(initialValue = null, type, delay, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            context.sensorFlow(type, delay).collect { value = it }
+        }
     }
 }
 
 @Composable
 fun rememberGravity(): State<SensorSample?> {
     val context = LocalContext.current
-    return produceState<SensorSample?>(initialValue = null) {
-        context.gravityFlow().collect { value = it }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    return produceState<SensorSample?>(initialValue = null, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            context.gravityFlow().collect { value = it }
+        }
     }
 }

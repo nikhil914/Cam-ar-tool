@@ -1,6 +1,7 @@
 package com.realworldmagic.artoolbox.camera
 
 import android.hardware.camera2.CameraCaptureSession
+import android.util.Log
 import android.util.Size
 import androidx.annotation.OptIn
 import androidx.camera.camera2.interop.Camera2Interop
@@ -14,15 +15,28 @@ import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.realworldmagic.artoolbox.sensors.rememberSurfaceRotation
 import java.util.concurrent.Executors
 
 /** Settings for the analysis stream a tool wants. */
@@ -59,28 +73,49 @@ fun CameraView(
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
         }
     }
-    androidx.compose.runtime.LaunchedEffect(previewView) { onPreviewView(previewView) }
+    LaunchedEffect(previewView) { onPreviewView(previewView) }
     val currentAnalyzer = rememberUpdatedState(analyzer)
     val currentOnCamera = rememberUpdatedState(onCamera)
+    val rotation = rememberSurfaceRotation()
+    val currentRotation = rememberUpdatedState(rotation)
+    val bound = remember { BoundUseCases() }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    // Analysis frames carry rotationDegrees from the target rotation, so keep it in step with the display.
+    LaunchedEffect(rotation) {
+        bound.preview?.targetRotation = rotation
+        bound.analysis?.targetRotation = rotation
+    }
 
     DisposableEffect(lifecycleOwner, lensFacing, analysisConfig, analyzer != null, captureCallback) {
         val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "camera-analysis") }
         val providerFuture = ProcessCameraProvider.getInstance(context)
         var provider: ProcessCameraProvider? = null
+        // The provider can arrive after the screen is gone (quick back, lens switch); binding then would
+        // leave the camera on behind the next screen.
+        var disposed = false
 
         providerFuture.addListener({
-            val p = providerFuture.get().also { provider = it }
+            if (disposed) return@addListener
+            val p = try {
+                providerFuture.get()
+            } catch (e: Exception) {
+                error = "Camera unavailable"
+                return@addListener
+            }
+            provider = p
             val ratio = ResolutionSelector.Builder()
                 .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
-            val previewBuilder = Preview.Builder().setResolutionSelector(ratio.build())
+            val previewBuilder = Preview.Builder().setResolutionSelector(ratio.build()).setTargetRotation(currentRotation.value)
             if (captureCallback != null) attachCaptureCallback(previewBuilder, captureCallback)
             val preview = previewBuilder
                 .build()
                 .also { it.surfaceProvider = previewView.surfaceProvider }
 
             val useCases = mutableListOf<androidx.camera.core.UseCase>(preview)
+            var analysis: ImageAnalysis? = null
             if (currentAnalyzer.value != null) {
-                val analysis = ImageAnalysis.Builder()
+                analysis = ImageAnalysis.Builder()
                     .setResolutionSelector(
                         ResolutionSelector.Builder()
                             .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
@@ -94,6 +129,7 @@ fun CameraView(
                     )
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .setOutputImageFormat(analysisConfig.outputFormat)
+                    .setTargetRotation(currentRotation.value)
                     .build()
                 analysis.setAnalyzer(executor) { image ->
                     val a = currentAnalyzer.value
@@ -103,19 +139,48 @@ fun CameraView(
             }
 
             val selector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
-            p.unbindAll()
-            val camera = p.bindToLifecycle(lifecycleOwner, selector, *useCases.toTypedArray())
-            currentOnCamera.value(camera)
+            try {
+                p.unbindAll()
+                val camera = p.bindToLifecycle(lifecycleOwner, selector, *useCases.toTypedArray())
+                bound.preview = preview
+                bound.analysis = analysis
+                error = null
+                currentOnCamera.value(camera)
+            } catch (e: Exception) {
+                // No camera with that lens (e.g. no front camera), or the camera is held by another app.
+                Log.w(TAG, "Could not start camera", e)
+                error = if (lensFacing == CameraSelector.LENS_FACING_FRONT) "No front camera available" else "Camera unavailable"
+            }
         }, ContextCompat.getMainExecutor(context))
 
         onDispose {
+            disposed = true
             provider?.unbindAll()
+            bound.preview = null
+            bound.analysis = null
             executor.shutdown()
         }
     }
 
-    AndroidView(factory = { previewView }, modifier = modifier)
+    Box(modifier) {
+        AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
+        error?.let {
+            Text(
+                it,
+                color = Color.White,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.align(Alignment.Center).padding(32.dp),
+            )
+        }
+    }
 }
+
+private class BoundUseCases {
+    var preview: Preview? = null
+    var analysis: ImageAnalysis? = null
+}
+
+private const val TAG = "CameraView"
 
 @OptIn(ExperimentalCamera2Interop::class)
 private fun attachCaptureCallback(builder: Preview.Builder, callback: CameraCaptureSession.CaptureCallback) {

@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.ar.core.Anchor
 import com.google.ar.core.ArCoreApk
@@ -55,8 +56,10 @@ import com.google.ar.core.Point
 import com.google.ar.core.Session
 import com.google.ar.core.TrackingFailureReason
 import com.google.ar.core.TrackingState
+import com.google.ar.core.exceptions.CameraNotAvailableException
 import com.google.ar.core.exceptions.UnavailableException
 import com.realworldmagic.artoolbox.history.HistoryStore
+import com.realworldmagic.artoolbox.sensors.rememberSurfaceRotation
 import com.realworldmagic.artoolbox.ui.components.ToolScaffold
 import com.realworldmagic.artoolbox.ui.theme.OverlayColors
 import com.realworldmagic.core.geom.Point2
@@ -110,6 +113,10 @@ private class ArController(private val context: Context, private val publish: (A
     private var closed = false
     private var viewWidth = 1
     private var viewHeight = 1
+    private var displayRotation = Surface.ROTATION_0
+    // The GL surface can come up before the session exists; push texture and geometry on the first frame instead.
+    private var textureSet = false
+    private var geometrySet = false
     private val main = Handler(Looper.getMainLooper())
 
     fun create(): Throwable? = try {
@@ -125,11 +132,15 @@ private class ArController(private val context: Context, private val publish: (A
         null
     } catch (t: UnavailableException) {
         t
+    } catch (t: SecurityException) {
+        t
     }
 
     fun close() {
         session?.close()
         session = null
+        textureSet = false
+        geometrySet = false
     }
 
     // --- commands (GL thread) ---
@@ -169,19 +180,28 @@ private class ArController(private val context: Context, private val publish: (A
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         GLES20.glClearColor(0f, 0f, 0f, 1f)
         background.createOnGlThread()
-        session?.setCameraTextureName(background.textureId)
+        textureSet = false
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
         viewWidth = width
         viewHeight = height
         GLES20.glViewport(0, 0, width, height)
-        session?.setDisplayGeometry(displayRotation(), width, height)
+        displayRotation = displayRotation()
+        geometrySet = false
     }
 
     override fun onDrawFrame(gl: GL10?) {
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
         val s = session ?: return
+        if (!textureSet) {
+            s.setCameraTextureName(background.textureId)
+            textureSet = true
+        }
+        if (!geometrySet) {
+            s.setDisplayGeometry(displayRotation, viewWidth, viewHeight)
+            geometrySet = true
+        }
         val frame: Frame = try {
             s.update()
         } catch (t: Throwable) {
@@ -239,6 +259,14 @@ private class ArController(private val context: Context, private val publish: (A
         main.post { publish(overlay) }
     }
 
+    /** Called on the GL thread when the display turns without the surface size changing (180 degree flip). */
+    fun onDisplayRotation(rotation: Int) {
+        if (rotation != displayRotation) {
+            displayRotation = rotation
+            geometrySet = false
+        }
+    }
+
     private fun displayRotation(): Int {
         @Suppress("DEPRECATION")
         val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -254,12 +282,19 @@ fun ArMeasureScreen(onBack: () -> Unit, units: UnitSystem, onFallback: () -> Uni
     var installRequested by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    // Availability can be "transient" right after launch; poll briefly.
+    // Availability is often "transient" right after launch while ARCore asks its server; keep polling until it settles.
     LaunchedEffect(support) {
-        if (support == ArSupport.CHECKING) {
-            kotlinx.coroutines.delay(300)
+        var tries = 0
+        while (support == ArSupport.CHECKING && tries++ < 50) {
+            kotlinx.coroutines.delay(200)
             support = checkArSupport(context)
         }
+        if (support == ArSupport.CHECKING) support = ArSupport.UNSUPPORTED
+    }
+    // After the Play Store install screen, the user comes back here; pick up the new state.
+    LifecycleResumeEffect(installRequested) {
+        if (installRequested && support == ArSupport.NEEDS_INSTALL) support = checkArSupport(context)
+        onPauseOrDispose { }
     }
 
     when (support) {
@@ -311,15 +346,40 @@ private fun ArSession(onBack: () -> Unit, units: UnitSystem, chips: @Composable 
         }
     }
 
+    val rotation = rememberSurfaceRotation()
+    LaunchedEffect(rotation) { glView.queueEvent { controller.onDisplayRotation(rotation) } }
+
     DisposableEffect(lifecycleOwner) {
+        val main = Handler(Looper.getMainLooper())
+        var disposed = false
+        var resumed = false
+
+        // Coming from Card or Tilt mode, CameraX may still be closing the camera; retry for a moment
+        // before reporting AR as unavailable.
+        fun resumeSession(attempt: Int = 0) {
+            if (disposed || !resumed) return
+            val s = controller.session ?: return
+            try {
+                s.resume()
+                glView.onResume()
+            } catch (e: CameraNotAvailableException) {
+                if (attempt < 8) main.postDelayed({ resumeSession(attempt + 1) }, 250) else onError("Camera unavailable")
+            } catch (e: Exception) {
+                onError(e.message ?: "Camera unavailable")
+            }
+        }
+
         controller.create()?.let { onError(it.message ?: "AR unavailable") }
+        // Adding the observer replays ON_RESUME when the screen is already resumed.
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
-                    runCatching { controller.session?.resume() }.onFailure { onError(it.message ?: "Camera unavailable") }
-                    glView.onResume()
+                    resumed = true
+                    resumeSession()
                 }
                 Lifecycle.Event.ON_PAUSE -> {
+                    resumed = false
+                    main.removeCallbacksAndMessages(null)
                     glView.onPause()
                     controller.session?.pause()
                 }
@@ -327,11 +387,9 @@ private fun ArSession(onBack: () -> Unit, units: UnitSystem, chips: @Composable 
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-            runCatching { controller.session?.resume() }
-            glView.onResume()
-        }
         onDispose {
+            disposed = true
+            main.removeCallbacksAndMessages(null)
             lifecycleOwner.lifecycle.removeObserver(observer)
             glView.onPause()
             controller.close()

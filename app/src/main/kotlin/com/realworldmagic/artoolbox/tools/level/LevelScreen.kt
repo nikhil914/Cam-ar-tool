@@ -18,10 +18,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import com.realworldmagic.artoolbox.camera.CameraView
 import com.realworldmagic.artoolbox.sensors.rememberGravity
+import com.realworldmagic.artoolbox.sensors.rememberSurfaceRotation
 import com.realworldmagic.artoolbox.ui.components.ToolScaffold
 import com.realworldmagic.artoolbox.ui.theme.OverlayColors
 import com.realworldmagic.core.measure.DisplayRotation
@@ -34,10 +34,7 @@ import kotlin.math.min
 
 /** Current display rotation as the core enum (Surface.ROTATION_* * 90 degrees). */
 @Composable
-fun rememberDisplayRotation(): DisplayRotation {
-    val view = LocalView.current
-    return DisplayRotation.fromDegrees((view.display?.rotation ?: 0) * 90)
-}
+fun rememberDisplayRotation(): DisplayRotation = DisplayRotation.fromDegrees(rememberSurfaceRotation() * 90)
 
 @Composable
 fun LevelScreen(onBack: () -> Unit) {
@@ -70,9 +67,14 @@ fun LevelScreen(onBack: () -> Unit) {
                     color = if (reading?.isLevel == true) OverlayColors.Accent else Color.White,
                     style = MaterialTheme.typography.displaySmall,
                 )
-                OutlinedButton(onClick = {
-                    if (calibrated) level.clearCalibration() else gravity?.let { level.calibrate(it, rotation) }
-                    calibrated = !calibrated
+                OutlinedButton(enabled = calibrated || gravity != null, onClick = {
+                    if (calibrated) {
+                        level.clearCalibration()
+                        calibrated = false
+                    } else if (gravity != null) {
+                        level.calibrate(gravity, rotation)
+                        calibrated = true
+                    }
                 }) { Text(if (calibrated) "Reset calibration" else "Calibrate here", color = Color.White) }
             }
         },
